@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Parkour Ghost Race</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Use Inter font */
+        body {
+            font-family: 'Inter', sans-serif;
+            overflow: hidden; /* Prevent scrolling */
+        }
+        /* Custom styles for the game */
+        #game-canvas {
+            display: block;
+            background: #000;
+            border-radius: 0.5rem;
+            border: 2px solid #4a5568;
+        }
+        /* Hide scrollbars */
+        ::-webkit-scrollbar {
+            display: none;
+        }
+        /* Ensure the lobby/game views take up the whole screen */
+        .view-container {
+            width: 100vw;
+            height: 100vh;
+        }
+        /* Simple modal for messages */
+        .custom-modal {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.7);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.3s ease;
+        }
+        .custom-modal.visible {
+            opacity: 1;
+            pointer-events: auto;
+        }
+        .modal-content {
+            background: white;
+            padding: 2rem;
+            border-radius: 0.5rem;
+            text-align: center;
+            color: #1a202c;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white flex items-center justify-center min-h-screen">
+
+    <!-- Lobby View -->
+    <div id="lobby-view" class="view-container flex flex-col items-center justify-center p-4">
+        <h1 class="text-5xl font-bold mb-6 text-blue-400">Parkour Ghost Race</h1>
+        <div class="bg-gray-800 p-8 rounded-lg shadow-2xl w-full max-w-md">
+            
+            <div class="mb-4">
+                <label for="user-id" class="block text-sm font-medium text-gray-300 mb-2">Your User ID (Share with friends):</label>
+                <input type="text" id="user-id" readonly class="w-full p-3 bg-gray-700 rounded-lg border border-gray-600 focus:outline-none focus:ring-2 focus:ring-blue-500" value="Connecting...">
+            </div>
+
+            <div class="mb-6">
+                <label for="game-id-input" class="block text-sm font-medium text-gray-300 mb-2">Game ID:</label>
+                <input type="text" id="game-id-input" class="w-full p-3 bg-gray-700 rounded-lg border border-gray-600 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Enter Game ID to join">
+            </div>
+
+            <div class="flex space-x-4">
+                <button id="create-game-btn" class="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold p-3 rounded-lg shadow-lg transition duration-200">Create Game</button>
+                <button id="join-game-btn" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold p-3 rounded-lg shadow-lg transition duration-200">Join Game</button>
+            </div>
+        </div>
+        <p class="mt-4 text-gray-400 text-sm">Create a new game or enter a friend's Game ID to join their race.</p>
+    </div>
+
+    <!-- Game View -->
+    <div id="game-view" class="view-container flex-col items-center justify-center p-4 hidden">
+        <div class="w-full max-w-6xl flex justify-between items-center mb-2 px-2">
+            <div class="flex space-x-4">
+                <button id="leave-game-btn" class="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg shadow-md transition duration-200">&larr; Lobby</button>
+                <button id="reset-level-btn" class="bg-yellow-600 hover:bg-yellow-700 text-black font-bold py-2 px-4 rounded-lg shadow-md transition duration-200">Reset Level</button>
+            </div>
+            <div class="text-right">
+                <div id="level-display" class="text-3xl font-bold text-white">Level: 1</div>
+                <div id="game-id-display" class="text-sm text-gray-400">Game: ...</div>
+            </div>
+        </div>
+        <canvas id="game-canvas" width="1200" height="700"></canvas>
+    </div>
+
+    <!-- Custom Modal for Messages -->
+    <div id="message-modal" class="custom-modal">
+        <div class="modal-content">
+            <h2 id="modal-title" class="text-2xl font-bold mb-4">Message</h2>
+            <p id="modal-message" class="mb-6">This is a message.</p>
+            <button id="modal-close-btn" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-6 rounded-lg">OK</button>
+        </div>
+    </div>
+
+    <!-- Firebase SDK -->
+    <script type="module">
+        // Firebase Imports
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { 
+            getAuth, 
+            signInAnonymously, 
+            signInWithCustomToken, 
+            onAuthStateChanged 
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { 
+            getFirestore, 
+            doc, 
+            setDoc, 
+            onSnapshot, 
+            collection, 
+            deleteDoc,
+            setLogLevel
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- Global Config & State ---
+        let db, auth;
+        let userId;
+        let currentGameId = null;
+        let firestoreUnsubscribes = [];
+        let gameLoopId = null;
+        let lastFirestoreUpdate = 0;
+        const FIRESTORE_UPDATE_THROTTLE = 100; // ms
+
+        // Game Constants
+        const CANVAS_WIDTH = 1200;
+        const CANVAS_HEIGHT = 700;
+        const GRAVITY = 0.6;
+        const JUMP_FORCE = -13;
+        const MOVE_SPEED = 6;
+        const MAX_LEVELS = 50;
+
+        // Game State
+        const player = {
+            x: 100,
+            y: 500,
+            width: 20,
+            height: 40,
+            vx: 0,
+            vy: 0,
+            onGround: false,
+            color: randomColor()
+        };
+
+        let ghosts = {}; // { userId: { x, y, level, color, lastUpdate } }
+        let currentLevel = 1;
+        let platforms = [];
+        let endPortal = {};
+        const keys = {};
+
+        // DOM Elements
+        const lobbyView = document.getElementById('lobby-view');
+        const gameView = document.getElementById('game-view');
+        const canvas = document.getElementById('game-canvas');
+        const ctx = canvas.getContext('2d');
+        const levelDisplay = document.getElementById('level-display');
+        const gameIdDisplay = document.getElementById('game-id-display');
+        const userIdInput = document.getElementById('user-id');
+        const gameIdInput = document.getElementById('game-id-input');
+        const createGameBtn = document.getElementById('create-game-btn');
+        const joinGameBtn = document.getElementById('join-game-btn');
+        const leaveGameBtn = document.getElementById('leave-game-btn');
+        const resetLevelBtn = document.getElementById('reset-level-btn');
+        
+        // Modal Elements
+        const messageModal = document.getElementById('message-modal');
+        const modalTitle = document.getElementById('modal-title');
+        const modalMessage = document.getElementById('modal-message');
+        const modalCloseBtn = document.getElementById('modal-close-btn');
+
+        // --- Firebase Initialization ---
+
+        function initFirebase() {
+            try {
+                // These global variables are provided by the environment.
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-parkour-app';
+                const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+                const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+                if (!firebaseConfig.apiKey) {
+                    console.error("Firebase config is missing.");
+                    showMessage("Error", "Could not connect to the game service. Please try again later.");
+                    return;
+                }
+
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                setLogLevel('debug'); // Enable detailed Firestore logging
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        userIdInput.value = userId;
+                    } else {
+                        try {
+                            if (initialAuthToken) {
+                                await signInWithCustomToken(auth, initialAuthToken);
+                            } else {
+                                await signInAnonymously(auth);
+                            }
+                        } catch (error) {
+                            console.error("Authentication Error:", error);
+                            showMessage("Authentication Error", "Could not sign in to game service.");
+                        }
+                    }
+                });
+            } catch (error) {
+                console.error("Firebase Init Error:", error);
+                showMessage("Error", "Failed to initialize game components.");
+            }
+        }
+
+        // --- UI & Modal Functions ---
+
+        function showView(viewId) {
+            if (viewId === 'game') {
+                lobbyView.classList.add('hidden');
+                gameView.classList.remove('hidden');
+                gameView.classList.add('flex');
+            } else {
+                gameView.classList.add('hidden');
+                gameView.classList.remove('flex');
+                lobbyView.classList.remove('hidden');
+            }
+        }
+
+        function showMessage(title, message) {
+            modalTitle.textContent = title;
+            modalMessage.textContent = message;
+            messageModal.classList.add('visible');
+        }
+
+        function hideMessage() {
+            messageModal.classList.remove('visible');
+        }
+
+        // --- Game Management ---
+
+        function generateGameId() {
+            return Math.random().toString(36).substring(2, 7).toUpperCase();
+        }
+
+        function handleCreateGame() {
+            if (!userId) {
+                showMessage("Error", "Not connected. Please wait.");
+                return;
+            }
+            const newGameId = generateGameId();
+            gameIdInput.value = newGameId;
+            joinGame(newGameId);
+        }
+
+        function handleJoinGame() {
+            if (!userId) {
+                showMessage("Error", "Not connected. Please wait.");
+                return;
+            }
+            const gameId = gameIdInput.value.trim().toUpperCase();
+            if (!gameId) {
+                showMessage("Error", "Please enter a Game ID.");
+                return;
+            }
+            joinGame(gameId);
+        }
+
+        function joinGame(gameId) {
+            currentGameId = gameId;
+            gameIdDisplay.textContent = `Game: ${currentGameId}`;
+            currentLevel = 1;
+            
+            loadLevel(currentLevel);
+            setupFirestoreListeners();
+            
+            showView('game');
+            gameLoop();
+        }
+
+        async function leaveGame() {
+            // Clean up Firestore listeners
+            firestoreUnsubscribes.forEach(unsub => unsub());
+            firestoreUnsubscribes = [];
+
+            // Delete player document from Firestore
+            if (currentGameId && userId) {
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-parkour-app';
+                    const playerRef = doc(db, `artifacts/${appId}/public/data/parkour-game/${currentGameId}/players`, userId);
+                    await deleteDoc(playerRef);
+                } catch (error) {
+                    console.error("Error deleting player doc:", error);
+                }
+            }
+
+            // Stop game loop
+            if (gameLoopId) {
+                cancelAnimationFrame(gameLoopId);
+                gameLoopId = null;
+            }
+
+            currentGameId = null;
+            ghosts = {};
+            showView('lobby');
+        }
+
+        // --- Firestore Real-time Logic ---
+
+        function setupFirestoreListeners() {
+            if (!currentGameId) return;
+
+            const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-parkour-app';
+            const gameRef = collection(db, `artifacts/${appId}/public/data/parkour-game/${currentGameId}/players`);
+            
+            const unsub = onSnapshot(gameRef, (snapshot) => {
+                const newGhosts = {};
+                const now = Date.now();
+                snapshot.forEach((doc) => {
+                    const data = doc.data();
+                    const id = doc.id;
+
+                    // Filter out our own player and stale ghosts (older than 30s)
+                    if (id !== userId && (now - data.lastUpdate < 30000)) {
+                        newGhosts[id] = data;
+                    }
+                });
+                ghosts = newGhosts;
+            }, (error) => {
+                console.error("Firestore snapshot error:", error);
+                showMessage("Connection Error", "Lost connection to game room.");
+                leaveGame();
+            });
+
+            firestoreUnsubscribes.push(unsub);
+        }
+
+        async function updatePlayerPositionInFirestore() {
+            if (!currentGameId || !userId || !db) return;
+
+            try {
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-parkour-app';
+                const playerRef = doc(db, `artifacts/${appId}/public/data/parkour-game/${currentGameId}/players`, userId);
+                await setDoc(playerRef, {
+                    x: player.x,
+                    y: player.y,
+                    level: currentLevel,
+                    color: player.color,
+                    lastUpdate: Date.now()
+                }, { merge: true }); // Use merge to not overwrite other fields if any
+            } catch (error) {
+                console.error("Error updating player position:", error);
+            }
+        }
+
+
+        // --- Level Generation ---
+
+        // Simple Pseudo-Random Number Generator (to make levels consistent)
+        function createPRNG(seed) {
+            let s = seed % 2147483647;
+            if (s <= 0) s += 2147483646;
+            return () => {
+                s = s * 16807 % 2147483647;
+                return (s - 1) / 2147483646;
+            };
+        }
+
+        function generateLevel(levelNum) {
+            const newPlatforms = [];
+            const rand = createPRNG(levelNum);
+            
+            let platformCount = 10 + Math.floor(levelNum * 1.5);
+            let lastX = 0;
+            let lastY = 550;
+
+            // Start platform
+            newPlatforms.push({ x: 50, y: 550, width: 200, height: 20 });
+
+            for (let i = 0; i < platformCount; i++) {
+                let x = lastX + 120 + rand() * 150;
+                let y = lastY + (rand() * 200 - 100); // +/- 100px vertically
+                
+                // Clamp Y
+                y = Math.max(150, Math.min(CANVAS_HEIGHT - 100, y));
+
+                let width = 80 + rand() * 100;
+                
+                newPlatforms.push({ x, y, width, height: 20 });
+                
+                lastX = x;
+                lastY = y;
+            }
+
+            // End portal
+            const portal = { x: lastX + 150, y: lastY - 100, width: 50, height: 100 };
+            
+            return { platforms: newPlatforms, endPortal: portal };
+        }
+
+        function loadLevel(levelNum) {
+            currentLevel = levelNum;
+            levelDisplay.textContent = `Level: ${currentLevel}`;
+            
+            if (currentLevel > MAX_LEVELS) {
+                showMessage("Congratulations!", "You have completed all 50 levels!");
+                loadLevel(1); // Restart
+                return;
+            }
+
+            const { platforms: newPlatforms, endPortal: newPortal } = generateLevel(currentLevel);
+            platforms = newPlatforms;
+            endPortal = newPortal;
+
+            // Reset player
+            player.x = 100;
+            player.y = 500;
+            player.vx = 0;
+            player.vy = 0;
+            player.onGround = false;
+
+            // Sync level change
+            updatePlayerPositionInFirestore();
+        }
+
+        function resetCurrentLevel() {
+            loadLevel(currentLevel);
+        }
+
+        // --- Game Loop ---
+
+        function gameLoop() {
+            update();
+            draw();
+            gameLoopId = requestAnimationFrame(gameLoop);
+        }
+
+        // --- Update Logic ---
+
+        function update() {
+            // Horizontal movement
+            player.vx = 0;
+            if (keys['a'] || keys['ArrowLeft']) {
+                player.vx = -MOVE_SPEED;
+            }
+            if (keys['d'] || keys['ArrowRight']) {
+                player.vx = MOVE_SPEED;
+            }
+            player.x += player.vx;
+
+            // Vertical movement (Gravity)
+            player.vy += GRAVITY;
+            player.y += player.vy;
+            player.onGround = false;
+
+            // Collision with platforms
+            for (const platform of platforms) {
+                if (rectIntersect(player, platform)) {
+                    // Check if player was above it in the previous frame
+                    if (player.y - player.vy + player.height <= platform.y) {
+                        player.y = platform.y - player.height;
+                        player.vy = 0;
+                        player.onGround = true;
+                    }
+                    // TODO: Add side/bottom collision if desired
+                }
+            }
+            
+            // Jumping
+            if ((keys['w'] || keys['ArrowUp'] || keys[' ']) && player.onGround) {
+                player.vy = JUMP_FORCE;
+                player.onGround = false;
+            }
+
+            // Out of bounds (bottom)
+            if (player.y > CANVAS_HEIGHT + 200) {
+                resetCurrentLevel();
+            }
+
+            // Level complete
+            if (rectIntersect(player, endPortal)) {
+                loadLevel(currentLevel + 1);
+            }
+            
+            // Throttle Firestore updates
+            const now = Date.now();
+            if (now - lastFirestoreUpdate > FIRESTORE_UPDATE_THROTTLE) {
+                updatePlayerPositionInFirestore();
+                lastFirestoreUpdate = now;
+            }
+        }
+
+        // --- Drawing Logic ---
+
+        function draw() {
+            // Clear canvas & set background color
+            ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            
+            // Background color gets darker with levels
+            const lightness = Math.max(10, 30 - (currentLevel * 0.5));
+            const hue = (currentLevel * 15) % 360;
+            ctx.fillStyle = `hsl(${hue}, 50%, ${lightness}%)`;
+            ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+            // --- Camera (simple horizontal scroll) ---
+            ctx.save();
+            let camX = -player.x + CANVAS_WIDTH / 3;
+            camX = Math.min(0, camX); // Don't scroll past the left edge
+            // TODO: Could add a max scroll limit based on level width
+            ctx.translate(camX, 0);
+
+            // Draw platforms
+            ctx.fillStyle = "#374151"; // Gray-700
+            for (const platform of platforms) {
+                ctx.fillRect(platform.x, platform.y, platform.width, platform.height);
+            }
+
+            // Draw end portal
+            ctx.fillStyle = "gold";
+            ctx.fillRect(endPortal.x, endPortal.y, endPortal.width, endPortal.height);
+            ctx.fillStyle = "rgba(255, 255, 255, 0.3)";
+            ctx.fillRect(endPortal.x + 10, endPortal.y + 10, endPortal.width - 20, endPortal.height - 20);
+
+
+            // Draw ghosts
+            for (const id in ghosts) {
+                const ghost = ghosts[id];
+                if (ghost.level === currentLevel) {
+                    drawHumanoid(ghost.x, ghost.y, ghost.color, true);
+                }
+            }
+
+            // Draw player
+            drawHumanoid(player.x, player.y, player.color, false);
+            
+            ctx.restore();
+        }
+        
+        function drawHumanoid(x, y, color, isGhost) {
+            ctx.fillStyle = color;
+            ctx.globalAlpha = isGhost ? 0.4 : 1.0;
+            
+            const headY = y;
+            const bodyY = y + 12;
+            const legY = y + 30;
+
+            // Head
+            ctx.fillRect(x + 5, headY, 10, 10);
+            // Body
+            ctx.fillRect(x, bodyY, 20, 18);
+            // Legs
+            ctx.fillRect(x, legY, 8, 10);
+            ctx.fillRect(x + 12, legY, 8, 10);
+            
+            ctx.globalAlpha = 1.0;
+        }
+
+        // --- Utility Functions ---
+
+        function rectIntersect(r1, r2) {
+            return r1.x < r2.x + r2.width &&
+                   r1.x + r1.width > r2.x &&
+                   r1.y < r2.y + r2.height &&
+                   r1.y + r1.height > r2.y;
+        }
+        
+        function randomColor() {
+            return `hsl(${Math.random() * 360}, 100%, 70%)`;
+        }
+
+        // --- Event Listeners ---
+
+        window.addEventListener('keydown', (e) => {
+            keys[e.key] = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            keys[e.key] = false;
+        });
+
+        createGameBtn.addEventListener('click', handleCreateGame);
+        joinGameBtn.addEventListener('click', handleJoinGame);
+        leaveGameBtn.addEventListener('click', leaveGame);
+        resetLevelBtn.addEventListener('click', resetCurrentLevel);
+        modalCloseBtn.addEventListener('click', hideMessage);
+
+        // --- Start ---
+        initFirebase();
+
+    </script>
+</body>
+</html>
